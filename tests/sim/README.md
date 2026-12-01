@@ -142,6 +142,52 @@ from its peer for that long.  Two benches measure it; neither is run by
 `test_car_idle_lossy_link_stays_connected` and
 `test_carousel_idle_keeps_hearing_the_peer` are the tests for the same thing.
 
+## The watchdog against the floor recovery (`watchdog_sweep.c`)
+
+The lost-peer watchdog ends a session 240 s after the last thing heard from
+the peer; the carousel's own silence rules start a *floor recovery* in the
+same window (control falls to the floor, the peer binds the floor, an
+exchange follows).  At the default `silence_fallback_s` = 150 s the two meet
+exactly -- 150 + 90 = 240 -- so the watchdog can fire as the peer binds the
+floor.  That is upstream #623; the findings are in
+[`docs/WATCHDOG-FLOOR-RECOVERY.md`](../../docs/WATCHDOG-FLOOR-RECOVERY.md).
+
+The harness is kept because it is the reproduction of that race: with the
+fix reverted it reproduces the failures, and with the fix in place it is
+green.  Upstream's fix is `car_recover_by_ms` (`carousel.c`), which extends
+the watchdog by the floor-recovery chain; this branch's own parallel
+implementation was dropped in favour of it when the branch was rebased onto
+upstream.
+
+`watchdog_sweep <seed> <channel> <w1|w2>` (`make -C tests watchdog_sweep`;
+`watchdog_sweep_trace` is its twin with the FSM log) runs the **full FSM**
+-- connect, the carousel, the script, the teardown -- and prints one line
+per run:
+
+```
+seed=196 chan=nvis w2 silence=150 host=0ms: connect=ok A=disc B=other delA=544/544 delB=728/728 done=1074.6s
+```
+
+- **W1** is the callee's SID, the proposal, FS, a 300-byte message, FF and
+  FQ; **W2** adds a message the other way (the scripts of #623).
+- **Channels**: `nvis` (the mode-per table of `carousel_sim_channel` at rx
+  SNR 10), `fade:<mean>:<doppler>`, `cliff:<snr>`.
+- Half duplex with a 400 ms energy carrier sense.
+- The loss goes on **after** the connect, as `test_sim_fuzz` does it: the
+  race under study is mid-session, and a CALL that cannot get through under
+  the table would drown it out.
+- The script is delivery-triggered: each side speaks when the previous
+  message has landed at its sender.
+- Environment: `CAR_SILENCE_S` (`arq:silence_fallback_s`), `CAR_HOST_DELAY_MS`
+  (the application's reply delay), `CAR_LIMIT_S` (the session cap).
+
+Exit codes: 0 = every scripted byte landed both ways; 1 = the session ended
+without them; 3 = both ends were still up at the cap (a slow run, not a lost
+one).  The sim is deterministic, so a seed is a seed: the same seed fails the
+same way on any machine, and the sweeps parallelise over seeds
+(`seq 1 3000 | xargs -P28 -I{} ./watchdog_sweep {} nvis w2`) with identical
+results.
+
 ## The control mode's SNR (`CAR_CTL_SNR_OFFSET`)
 
 `CAR_CTL_SNR_OFFSET=<dB>` lowers the **control mode's** SNR on the simulated

@@ -67,6 +67,8 @@ tests/conn_bench
 tests/idle_drop
 tests/floor_idle
 tests/done_tail
+tests/watchdog_sweep
+tests/watchdog_sweep_trace
 
 # Bench/scratch artifacts (never commit)
 tap-*.f64

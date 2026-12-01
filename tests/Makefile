@@ -242,6 +242,21 @@ ab_bench: sim/ab_bench.c $(ARQ_STUBS) $(SIM_SRC) \
           ../datalink_arq/arq_timing.c ../datalink_arq/arith.c
 	$(CC) $(CFLAGS) -Isim -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
+# #623: the lost-peer watchdog against the floor recovery on the full FSM
+# (sim/watchdog_sweep.c):  ./watchdog_sweep <seed> <channel> <w1|w2>
+# with CAR_SILENCE_S / CAR_HOST_DELAY_MS / CAR_LIMIT_S; the _trace twin
+# prints the FSM's log (virtual time, callsign per line).
+watchdog_sweep: sim/watchdog_sweep.c $(ARQ_STUBS) $(SIM_SRC) \
+          ../datalink_arq/arq_fsm.c ../datalink_arq/carousel.c ../datalink_arq/rs_erasure.c ../common/virtual_clock.c \
+          ../datalink_arq/arq_protocol.c \
+          ../datalink_arq/arq_timing.c ../datalink_arq/arith.c
+	$(CC) $(CFLAGS) -Isim -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
+watchdog_sweep_trace: sim/watchdog_sweep.c $(ARQ_STUBS) $(SIM_SRC) \
+          ../datalink_arq/arq_fsm.c ../datalink_arq/carousel.c ../datalink_arq/rs_erasure.c ../common/virtual_clock.c \
+          ../datalink_arq/arq_protocol.c \
+          ../datalink_arq/arq_timing.c ../datalink_arq/arith.c
+	$(CC) $(CFLAGS) -DSIM_TRACE_LOGS -Isim -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
+
 # Connect/disconnect times over the two-FSM sim (not part of `make test`):
 #   ./conn_bench <seed> <channel> [callee]
 conn_bench: sim/conn_bench.c $(ARQ_STUBS) $(SIM_SRC) \
