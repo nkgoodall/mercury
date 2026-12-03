@@ -799,6 +799,16 @@ static void open_block(car_t *c, int max_k)
         }
         const uint8_t *app = c->zstd_buf + c->zstd_pos;
         size_t avail = c->zstd_len - c->zstd_pos;
+        /* Window at the block bound.  The queue runs deep through a bulk
+         * transfer (the 64 KB app buffer, refilled up to CAR_ZSTD_READ_MAX),
+         * and the trial below asks one block to carry the compression of
+         * everything queued: text at ~2.6x needs ~7 KB of block room to
+         * carry 18 KB, the fit check fails, and the blocks go stored --
+         * compression disengages at exactly the depths a bulk transfer runs
+         * at.  One block's raw bytes per block is the window the wire can
+         * carry; the session stream keeps its context across blocks, so the
+         * ratio stays near streaming. */
+        if (avail > (size_t)max_k * P) avail = (size_t)max_k * P;
         /* Does compression pay?  Decided on a scratch stream: a stored block
          * must leave the session's stream untouched, or the peer's
          * decompressor walks off the blocks it was fed.  The stored check

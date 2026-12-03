@@ -29,7 +29,7 @@ void tearDown(void)
 {
     unsetenv("CAR_CS_DECODABLE"); unsetenv("CAR_CHAT"); unsetenv("CAR_CHAT_REPLY_MS"); unsetenv("CAR_BW");
     unsetenv("CAR_SCRIPT"); unsetenv("CAR_MFSK_TX"); unsetenv("CAR_KBD");
-    unsetenv("CAR_ZSTD"); unsetenv("CAR_RANDOM_PAYLOAD");
+    unsetenv("CAR_ZSTD"); unsetenv("CAR_RANDOM_PAYLOAD"); unsetenv("CAR_PROSE_PAYLOAD");
     unsetenv("CAR_CTL_SNR_OFFSET");
 }
 
@@ -836,6 +836,34 @@ static void test_carousel_zstd_stores_what_does_not_compress(void)
     TEST_ASSERT_LESS_THAN_UINT64_MESSAGE(plain.done_ms + 30000, zstd.done_ms, what);
 }
 
+/* Bulk depth: English-like text (~2.7x at zstd -3) fills the buffer when the
+ * first block opens, which is the depth a real transfer runs at.  The trial
+ * must window at the block bound -- asked to carry the whole queue's
+ * compression in one block, ~2.7x text needs ~7 KB of block room, the fit
+ * check fails, and the transfer goes stored: with the whole queue trialled
+ * this arm saves ~18 % of the session, windowed it saves ~30 % (and the
+ * measurement's 388 KB text, ~1.0x against 1.85x). */
+static void test_carousel_zstd_engages_at_bulk_depth(void)
+{
+    car_sim_result_t plain, zstd;
+    char what[96];
+
+    setenv("CAR_PROSE_PAYLOAD", "1", 1);
+    carousel_sim_run(3, "cliff:8", false, LIMIT_MS, &plain);
+    setenv("CAR_ZSTD", "1", 1);
+    carousel_sim_run(3, "cliff:8", false, LIMIT_MS, &zstd);
+    unsetenv("CAR_ZSTD");
+    unsetenv("CAR_PROSE_PAYLOAD");
+
+    snprintf(what, sizeof(what), "bulk: a2b %d intact %d done %llu against %llu",
+             (int)zstd.a2b, (int)zstd.intact, (unsigned long long)zstd.done_ms,
+             (unsigned long long)plain.done_ms);
+    TEST_ASSERT_TRUE_MESSAGE(zstd.intact, what);
+    TEST_ASSERT_EQUAL_MESSAGE(CAR_SIM_BYTES, zstd.a2b, what);
+    /* engaged, not stored: a fifth of the session's air saved */
+    TEST_ASSERT_LESS_THAN_UINT64_MESSAGE(plain.done_ms - plain.done_ms / 5, zstd.done_ms, what);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -871,6 +899,7 @@ int main(void)
     RUN_TEST(test_carousel_idle_keeps_hearing_the_peer);
     RUN_TEST(test_carousel_zstd_round_trip);
     RUN_TEST(test_carousel_zstd_stores_what_does_not_compress);
+    RUN_TEST(test_carousel_zstd_engages_at_bulk_depth);
     RUN_TEST(test_carousel_bw500_control_loss_does_not_stall);
     return UNITY_END();
 }

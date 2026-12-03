@@ -792,6 +792,42 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
             S[1].tx[i] = (uint8_t)(sc_rand(&x) >> 24);
         }
     }
+    /* CAR_PROSE_PAYLOAD=1: English-like text, words drawn from a common-word
+     * bag (~2.7x at zstd -3) -- not the pattern payload, which compresses
+     * ~100x and fits any block's trial whatever the depth.  This is the bulk
+     * arm (#506): the whole transfer sits in the buffer when the first block
+     * opens, the depth a real transfer runs at. */
+    if (getenv("CAR_PROSE_PAYLOAD")) {
+        static const char *words[] = {
+            "the", "of", "and", "to", "in", "a", "is", "that", "it", "was",
+            "for", "on", "are", "with", "as", "this", "be", "at", "have",
+            "from", "or", "one", "had", "by", "word", "but", "not", "what",
+            "all", "were", "we", "when", "your", "can", "said", "there",
+            "use", "each", "which", "she", "do", "how", "their", "if",
+            "will", "up", "other", "about", "out", "many", "then", "them",
+            "these", "so", "some", "her", "would", "make", "like", "him",
+            "into", "time", "has", "look", "two", "more", "write", "go",
+            "see", "number", "no", "way", "could", "people", "my", "than",
+            "first", "water", "been", "call", "who", "oil", "its", "now",
+            "find", "long", "down", "day", "did", "get", "come", "made",
+            "may", "part", "over", "new", "sound", "take", "only", "little",
+        };
+        uint64_t x = 20261114u;
+        for (int s = 0; s < 2; s++) {
+            size_t pos = 0;
+            while (pos < CAR_SIM_BYTES) {
+                int n = 4 + (int)(sc_rand(&x) % 8);      /* words in a sentence */
+                for (int w = 0; w < n && pos < CAR_SIM_BYTES; w++) {
+                    const char *wd = words[sc_rand(&x) % (sizeof words / sizeof *words)];
+                    size_t wl = strlen(wd);
+                    if (pos + wl + 2 > CAR_SIM_BYTES) { pos = CAR_SIM_BYTES; break; }
+                    memcpy(S[s].tx + pos, wd, wl);
+                    pos += wl;
+                    S[s].tx[pos++] = w == n - 1 ? '.' : ' ';
+                }
+            }
+        }
+    }
     S[0].tx_len = CAR_SIM_BYTES;
     S[1].tx_len = bidir ? CAR_SIM_BYTES : 0;
     /* A script of messages (CAR_CHAT, CAR_SCRIPT, CAR_KBD), or one transfer.
