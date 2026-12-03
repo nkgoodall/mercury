@@ -225,6 +225,15 @@ typedef struct {
     long            pre_fail_abs;   /* where the payload of the last preamble whose
                                      * read failed starts (nominal rate), or -1:
                                      * the other anchor of a burst with a gap */
+    double          pre_fail_rate;  /* the clock that read ran at (mfsk_search_rate's
+                                     * pick, dm_rate): the failed burst's postamble
+                                     * sits at ITS clock, not the last decoded
+                                     * burst's (#691) */
+    long            pst_meas_abs;   /* where the postamble search actually FOUND that
+                                     * postamble (its template read at the burst's own
+                                     * clock and SNR, no estimate): the skip window
+                                     * centres on it when in range, the prediction
+                                     * otherwise (#691) */
     /* The last frame's offset on air, Hz (positive: above nominal), for
      * get_freq_offset. */
     float           foff_hz;
@@ -458,6 +467,8 @@ static void *mfsk_be_open(int mode)
     h->dm_key = -1;
     h->pst_tried_abs = -1;
     h->pre_fail_abs = -1;
+    h->pre_fail_rate = 1.0;
+    h->pst_meas_abs = -1;
     h->pstN = mfsk_sync_build_postamble_template(&h->m, &h->orx, h->pstT, h->pstE);
     return h;
 }
@@ -1208,19 +1219,72 @@ static int mfsk_try_payload(mfsk_modem_t *h, int payoff, int ref, int pre_payoff
  * off by c, P - 320 c symbols on, so an edge at P - 1/2 left the next burst
  * unsensed from 0.2 % off (sim: none of it at -0.3 to -1.5 %), where the
  * clock search allows 2 % (MFSK_RATE_MAX).  The postamble is where the
- * failed payload (pre_fail_abs) puts it, at the clock the last decoded burst
- * measured (h->rate).  Not pst_tried_abs: the same alias, the other way, has
- * the postamble search place a "postamble" two symbols into the next burst's
- * preamble (sim: the next burst's carrier sense lost for 88 % of it).
- * Only the failed burst's tail: a burst can hold another station's preamble
- * (that overlap is often why it failed), which carrier sense must see. */
+ * failed payload (pre_fail_abs) puts it, at the clock that read ran at
+ * (pre_fail_rate, mfsk_search_rate's pick for THIS burst: the last decoded
+ * burst's clock, h->rate, is another burst's, and 1.0 until one decodes --
+ * off it the alias at the true postamble fell outside the window from about
+ * 0.3 % of skew, #691).  Not pst_tried_abs: the same alias, the other way,
+ * has the postamble search place a "postamble" two symbols into the next
+ * burst's preamble (sim: the next burst's carrier sense lost for 88 % of
+ * it).  Only the failed burst's tail: a burst can hold another station's
+ * preamble (that overlap is often why it failed), which carrier sense must
+ * see. */
 static bool mfsk_cs_in_failed_burst(const mfsk_modem_t *h, long at_abs)
 {
     if (h->pre_fail_abs < 0)
         return false;
-    long pst = h->pre_fail_abs / h->dec + lround((double)h->NPAY * h->Nr * h->rate);   /* full rate -> receiver rate */
+    long pst = h->pre_fail_abs / h->dec + lround((double)h->NPAY * h->Nr * h->pre_fail_rate);   /* full rate -> receiver rate */
     long d = at_abs - pst;
-    return d >= -2L * h->P * h->Nr && d <= h->Nr / 2;
+    /* The late edge carries the clock the placement could be wrong by: the
+     * payload search's pick is an energy peak, quantised to the coarse step
+     * and, low in noise, a step or two off the true clock (sim: x0.996 read
+     * as x0.9950 at -4 dB).  The early edge stays two preambles wide. */
+    long late = h->Nr / 2 + lround((double)h->NPAY * h->Nr * (2 * MFSK_RATE_STEP));
+    if (d >= -2L * h->P * h->Nr && d <= late)
+        return true;
+    if (h->pst_meas_abs >= 0)
+    {
+        d = at_abs - h->pst_meas_abs;
+        return d >= -2L * h->P * h->Nr && d <= h->Nr / 2;
+    }
+    return false;
+}
+
+/* A cached carrier that sits inside a recorded failed burst's span may be a
+ * phantom of that burst's payload -- 320 symbols of waveform present a
+ * preamble shape somewhere, and the cache then outlives the real burst by a
+ * whole phantom length (sim: 21.1 s past a lost MFSK500 frame at -4 dB, on
+ * the nominal clock too, #691).  Past the host's postamble the phantom's
+ * audio is noise, another station's real burst is still tones: compare the
+ * strongest tone's share of the in-band energy over a few symbols of the
+ * claimed span beyond the postamble's end (the postamble itself is tonal and
+ * is skipped).  A phantom that does not reach past the postamble is released
+ * outright: nothing of it survives the host. */
+static int mfsk_cs_phantom_of_failed(const mfsk_modem_t *h, long carrier_abs)
+{
+    if (h->pre_fail_abs < 0)
+        return 0;
+    double rate = h->pre_fail_rate;
+    long pst_bf8 = h->pre_fail_abs + lround((double)h->NPAY * h->Nofdm * rate);
+    long car_bf8 = carrier_abs * h->dec;
+    long span_end_bf8 = car_bf8 + lround((double)(h->P + h->NPAY) * h->Nofdm * rate);
+    long from = pst_bf8 + lround((double)h->P * h->Nofdm * rate) + h->Nofdm;
+    if (car_bf8 < h->pre_fail_abs - 2L * h->P * h->Nofdm ||
+        car_bf8 > pst_bf8 + h->Nofdm)
+        return 0;                                    /* not in the host's span */
+    if (span_end_bf8 <= from)
+        return 1;                                    /* ends inside the host */
+    double r = 0.0;
+    int n = 0;
+    for (int k = 0; k < 12; k++)
+    {
+        double pos = (double)from + (double)(k + 1) * h->Nofdm * rate;
+        if (pos >= (double)span_end_bf8) break;
+        double all = 0.0;
+        double e = mfsk_sym_energy(h, pos, rate, (double)h->freq_hb * rate, &all);
+        if (all > 1e-9) { r += e / all; n++; }
+    }
+    return n > 0 && r / n < 0.25;
 }
 
 static int mfsk_carrier_sense(mfsk_modem_t *h, int search_len)
@@ -1230,7 +1294,38 @@ static int mfsk_carrier_sense(mfsk_modem_t *h, int search_len)
     if (h->carrier_abs >= 0) {
         if (h->carrier_abs >= h->b_abs && h->carrier_abs + burst > end_abs &&
             !mfsk_cs_in_failed_burst(h, h->carrier_abs))
-            return 1;                        /* still arriving */
+        {
+            /* Re-validate before holding the channel for it: a hit INSIDE a
+             * lost burst's payload correlates (320 symbols of waveform
+             * present a preamble shape somewhere), arms this cache, and the
+             * cached "arriving" then outlives the real burst by a phantom's
+             * whole length -- sim: 21.1 s past a lost MFSK500 frame at
+             * -4 dB, on the nominal clock too (#691).  The cached position
+             * is re-correlated in a small window: a real burst is still
+             * there, a phantom's audio went to noise once the burst that
+             * hosted it ended, and the gate says so.  Another station's
+             * burst received inside the lost one re-finds itself here. */
+            long rel = h->carrier_abs - h->b_abs;
+            int wlo = (int)rel - h->Nr, whi = (int)rel + (h->P + 1) * h->Nr;
+            int keep = 0;
+            if (mfsk_cs_phantom_of_failed(h, h->carrier_abs))
+                keep = 0;                    /* the host went quiet: phantom */
+            else if (wlo >= 0 && whi <= h->bf_len)
+            {
+                for (int hy = 0; hy < h->nhyp && !keep; hy++)
+                {
+                    double m = 0.0;
+                    int o = mfsk_sync_search(h->bf + wlo, whi - wlo, 1,
+                                             h->preT_hyp[hy], h->preE, h->preN,
+                                             h->Nr, 0, &m);
+                    if (o >= 0 && labs((long)o - h->Nr) <= h->Nr) keep = 1;
+                }
+            }
+            else
+                keep = 1;   /* cannot look: do not drop a possibly-real burst */
+            if (keep)
+                return 1;                    /* still arriving */
+        }
         /* Resident (or a failed burst's tail, once placed).  Its payload is
          * scanned afresh: another station's preamble may be in it. */
         h->carrier_abs = -1;
@@ -1287,6 +1382,8 @@ static void mfsk_rx_window_clear(mfsk_modem_t *h)
     h->tried_abs  = -1;
     h->reject_abs = -1;                     /* next burst searches from the top */
     h->pre_fail_abs = -1;
+    h->pre_fail_rate = 1.0;
+    h->pst_meas_abs = -1;
 }
 
 /* Drop the window's oldest `drop` samples (a multiple of dec), keeping the
@@ -1338,6 +1435,8 @@ static void mfsk_rx_consume(mfsk_modem_t *h, int pay8, int ref)
     h->tried_abs  = -1;
     h->reject_abs = -1;
     h->pre_fail_abs = -1;
+    h->pre_fail_rate = 1.0;
+    h->pst_meas_abs = -1;
 }
 
 static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demod_in)
@@ -1552,7 +1651,34 @@ static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demo
                 if (h->anchor_abs > h->reject_abs) h->reject_abs = h->anchor_abs;
                 h->tried_abs  = h->anchor_abs;
                 h->anchor_abs = -1;
-                h->pre_fail_abs = h->n_abs + (long)payoff8;   /* for its postamble */
+                /* Record this tail for the skip window -- unless the anchor sits
+                 * inside a failed burst already recorded: a long payload hosts
+                 * preamble-shaped phantoms (MFSK500's is 320 symbols), each of
+                 * whose reads fails too, and the LAST one moved the window a
+                 * whole payload off the real tail -- the alias at the true
+                 * postamble then fell outside it, carrier sense armed on it and
+                 * held a quiet channel for a burst (sim: 20.3 s of MFSK500's
+                 * 25.6 s at x0.996, -4 dB, #691).  The failed burst's record
+                 * stays at its earliest unresolved anchor, whose read the search
+                 * reached first; anchors within its span to the postamble's end
+                 * (plus the refinement's reach) are phantoms of it. */
+                long new_pay_bf = (h->n_abs + (long)payoff8) / h->dec;
+                long rec_bf     = h->pre_fail_abs / h->dec;
+                long rec_end_bf = rec_bf + lround((double)(h->NPAY + h->P) * h->Nr * h->pre_fail_rate)
+                                  + 2L * h->Nr;
+                if (h->pre_fail_abs < 0 ||
+                    new_pay_bf < rec_bf || new_pay_bf > rec_end_bf)
+                {
+                    h->pre_fail_abs = h->n_abs + (long)payoff8;   /* for its postamble */
+                    h->pre_fail_rate = h->dm_rate;
+                    h->pst_meas_abs = -1;
+                }
+                /* The rate recorded with it is dm_rate: the payload search's
+                 * pick for THIS read, measured from its own symbols and set
+                 * whether or not the CRC passed.  A burst whose read went
+                 * through the split still carries dm_rate from h->rate's
+                 * attempts there: no worse than before, and its postamble
+                 * placement is the gap's business, not the clock's. */
             }
         }
     }
@@ -1583,6 +1709,20 @@ static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demo
         }
         int poff = mfsk_sync_search(h->bf, h->bf_len, 1, h->pstT, h->pstE,
                                     h->pstN, h->Nr, pstart, &pmetric);
+        /* Where the search actually found a postamble is the failed burst's
+         * tail read at its own clock, no estimate: carrier sense's skip
+         * window prefers it (#691).  Accepted only near the prediction --
+         * a stray match further out is another burst's business -- within
+         * 1 % of the payload (the clock the search and this read can
+         * disagree by) plus two symbols (the refinement's reach). */
+        if (poff >= 0 && h->pre_fail_abs >= 0)
+        {
+            long pred = h->pre_fail_abs / h->dec +
+                        lround((double)h->NPAY * h->Nr * h->pre_fail_rate);
+            long meas = h->b_abs + (long)poff;
+            if (labs(meas - pred) <= (long)h->NPAY * h->Nr / 100 + 2L * h->Nr)
+                h->pst_meas_abs = meas;
+        }
         /* The search refines its candidate and can land back on a postamble
          * it was told to start past, as the preamble's can (above), and a
          * payload is tried once: re-reading a failed one every 4 symbols,

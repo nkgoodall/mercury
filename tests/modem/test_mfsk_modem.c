@@ -1361,6 +1361,40 @@ void test_mfsk_modem_no_carrier_after_a_lost_frame(void)
     }
 }
 
+/* ...and after a lost burst at a sample clock off by a few tenths of a
+ * percent, on MFSK500, whose 320-symbol payload also hosts preamble-shaped
+ * phantoms: a hit inside it arms the carrier cache and the receiver held
+ * sync on a quiet channel for up to a phantom's whole length (20.3 s at
+ * x0.996 and 21.1 s at the nominal clock, -4 dB, #691).  A cached carrier
+ * inside a recorded failed burst is now checked for tones past the host's
+ * postamble -- noise there means a phantom -- and the skip window's late
+ * edge carries the clock the placement could be off by. */
+void test_mfsk_modem_no_carrier_after_a_lost_frame_off_clock(void)
+{
+    static const struct { int mode; double clock; double snr; } c[] = {
+        { MERCURY_MODE_MFSK,     0.996, -4.0 },
+        { MERCURY_MODE_MFSK,     1.004, 30.0 },
+        { MERCURY_MODE_MFSK_N32, 0.996, -4.0 },
+        { MERCURY_MODE_MFSK_N32, 1.004, -4.0 },
+        { MERCURY_MODE_MFSK_N32, 1.0,   -4.0 },
+    };
+    static const int bad[1] = {1};
+    char msg[128], acc[512] = "";
+    double worst = 0.0;
+    for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
+        be->close(ctx); ctx = be->open(c[i].mode);
+        train_t r = burst_train_ex(c[i].snr, bad, 1, 0, 30.0, (train_opt_t){ c[i].clock, -1.0, 0.0 });
+        if (r.after_s > worst) worst = r.after_s;
+        if (r.after_s >= 0.5) {
+            snprintf(msg, sizeof msg, "case %zu (x%.3f, %.0f dB): sync %.1f s; ",
+                     i, c[i].clock, c[i].snr, r.after_s);
+            strncat(acc, msg, sizeof acc - strlen(acc) - 1);
+        }
+    }
+    be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
+    TEST_ASSERT_TRUE_MESSAGE(worst < 0.5, acc);
+}
+
 /* ...and the burst right behind a lost one is still sensed, all of it: its
  * preamble starts P symbols past the lost one's postamble, and the postamble
  * search's own alias -- a "postamble" two symbols into that preamble -- must
@@ -1487,6 +1521,7 @@ int main(void)
     RUN_TEST(test_mfsk_modem_no_carrier_in_noise);
     RUN_TEST(test_mfsk_modem_unsync_drops_a_frame_cut_by_a_hop);
     RUN_TEST(test_mfsk_modem_no_carrier_after_a_lost_frame);
+    RUN_TEST(test_mfsk_modem_no_carrier_after_a_lost_frame_off_clock);
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one);
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_inside_a_lost_one);
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one_off_clock);
