@@ -1255,38 +1255,12 @@ static bool mfsk_cs_in_failed_burst(const mfsk_modem_t *h, long at_abs)
  * preamble shape somewhere, and the cache then outlives the real burst by a
  * whole phantom length (sim: 21.1 s past a lost MFSK500 frame at -4 dB, on
  * the nominal clock too, #691).  Past the host's postamble the phantom's
- * audio is noise, another station's real burst is still tones: compare the
- * strongest tone's share of the in-band energy over a few symbols of the
- * claimed span beyond the postamble's end (the postamble itself is tonal and
- * is skipped).  A phantom that does not reach past the postamble is released
- * outright: nothing of it survives the host. */
-static int mfsk_cs_phantom_of_failed(const mfsk_modem_t *h, long carrier_abs)
-{
-    if (h->pre_fail_abs < 0)
-        return 0;
-    double rate = h->pre_fail_rate;
-    long pst_bf8 = h->pre_fail_abs + lround((double)h->NPAY * h->Nofdm * rate);
-    long car_bf8 = carrier_abs * h->dec;
-    long span_end_bf8 = car_bf8 + lround((double)(h->P + h->NPAY) * h->Nofdm * rate);
-    long from = pst_bf8 + lround((double)h->P * h->Nofdm * rate) + h->Nofdm;
-    if (car_bf8 < h->pre_fail_abs - 2L * h->P * h->Nofdm ||
-        car_bf8 > pst_bf8 + h->Nofdm)
-        return 0;                                    /* not in the host's span */
-    if (span_end_bf8 <= from)
-        return 1;                                    /* ends inside the host */
-    double r = 0.0;
-    int n = 0;
-    for (int k = 0; k < 12; k++)
-    {
-        double pos = (double)from + (double)(k + 1) * h->Nofdm * rate;
-        if (pos >= (double)span_end_bf8) break;
-        double all = 0.0;
-        double e = mfsk_sym_energy(h, pos, rate, (double)h->freq_hb * rate, &all);
-        if (all > 1e-9) { r += e / all; n++; }
-    }
-    return n > 0 && r / n < 0.25;
-}
-
+ * audio is noise; the cache is re-correlated over a few symbols of the
+ * claimed span, and a hit that does not re-find its preamble there releases
+ * outright (a hit that re-finds it may be another station's real burst --
+ * held either way, #691 review: at -4 dB a real burst's strongest-tone
+ * share is indistinguishable from a phantom's, and skipping a real burst
+ * is a lost carrier, the case the hold exists to avoid). */
 static int mfsk_carrier_sense(mfsk_modem_t *h, int search_len)
 {
     int burst = (h->P + h->NPAY) * h->Nr;
@@ -1308,9 +1282,7 @@ static int mfsk_carrier_sense(mfsk_modem_t *h, int search_len)
             long rel = h->carrier_abs - h->b_abs;
             int wlo = (int)rel - h->Nr, whi = (int)rel + (h->P + 1) * h->Nr;
             int keep = 0;
-            if (mfsk_cs_phantom_of_failed(h, h->carrier_abs))
-                keep = 0;                    /* the host went quiet: phantom */
-            else if (wlo >= 0 && whi <= h->bf_len)
+            if (wlo >= 0 && whi <= h->bf_len)
             {
                 for (int hy = 0; hy < h->nhyp && !keep; hy++)
                 {
