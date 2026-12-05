@@ -836,6 +836,30 @@ static void test_carousel_zstd_stores_what_does_not_compress(void)
     TEST_ASSERT_LESS_THAN_UINT64_MESSAGE(plain.done_ms + 30000, zstd.done_ms, what);
 }
 
+/* Stored blocks between compressed ones: text with an incompressible
+ * stretch in it.  With a model that carries across blocks, the receiver has
+ * to feed what was stored through its own model -- without that every
+ * compressed block after the first stored one decodes wrong (#506). */
+static void test_carousel_zstd_mixed_stored_and_compressed(void)
+{
+    static const char *chans[] = { "cliff:8", "nvis" };
+    for (size_t i = 0; i < sizeof chans / sizeof *chans; i++)
+        for (int seed = 1; seed <= 3; seed++)
+        {
+            car_sim_result_t r;
+            char what[96];
+            setenv("CAR_MIXED_PAYLOAD", "1", 1);
+            setenv("CAR_ZSTD", "1", 1);
+            carousel_sim_run(seed, chans[i], false, LIMIT_MS, &r);
+            unsetenv("CAR_ZSTD");
+            unsetenv("CAR_MIXED_PAYLOAD");
+            snprintf(what, sizeof(what), "mixed %s seed %d: a2b %d intact %d",
+                     chans[i], seed, (int)r.a2b, (int)r.intact);
+            TEST_ASSERT_TRUE_MESSAGE(r.intact, what);
+            TEST_ASSERT_EQUAL_MESSAGE(CAR_SIM_BYTES, r.a2b, what);
+        }
+}
+
 /* Bulk depth: English-like text (~2.7x at zstd -3) fills the buffer when the
  * first block opens, which is the depth a real transfer runs at.  The trial
  * must window at the block bound -- asked to carry the whole queue's
@@ -900,6 +924,7 @@ int main(void)
     RUN_TEST(test_carousel_zstd_round_trip);
     RUN_TEST(test_carousel_zstd_stores_what_does_not_compress);
     RUN_TEST(test_carousel_zstd_engages_at_bulk_depth);
+    RUN_TEST(test_carousel_zstd_mixed_stored_and_compressed);
     RUN_TEST(test_carousel_bw500_control_loss_does_not_stall);
     return UNITY_END();
 }

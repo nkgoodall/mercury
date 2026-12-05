@@ -797,7 +797,7 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
      * ~100x and fits any block's trial whatever the depth.  This is the bulk
      * arm (#506): the whole transfer sits in the buffer when the first block
      * opens, the depth a real transfer runs at. */
-    if (getenv("CAR_PROSE_PAYLOAD")) {
+    if (getenv("CAR_PROSE_PAYLOAD") || getenv("CAR_MIXED_PAYLOAD")) {
         static const char *words[] = {
             "the", "of", "and", "to", "in", "a", "is", "that", "it", "was",
             "for", "on", "are", "with", "as", "this", "be", "at", "have",
@@ -827,6 +827,19 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
                 }
             }
         }
+    }
+    /* CAR_MIXED_PAYLOAD=1: that text with incompressible stretches in it
+     * (an attachment in a message), so stored blocks come between compressed
+     * ones -- the case a model that carries across blocks has to keep in
+     * step through: the receiver must feed what was stored through its own
+     * model, or every compressed block after the first stored one decodes
+     * to garbage. */
+    if (getenv("CAR_MIXED_PAYLOAD")) {
+        uint64_t x = 20261120u;
+        for (int s = 0; s < 2; s++)
+            for (int i = 0; i < CAR_SIM_BYTES; i++)
+                if ((i >= 1200 && i < 4200) || (i >= 6000 && i < 7000))
+                    S[s].tx[i] = (uint8_t)(sc_rand(&x) >> 24);
     }
     S[0].tx_len = CAR_SIM_BYTES;
     S[1].tx_len = bidir ? CAR_SIM_BYTES : 0;

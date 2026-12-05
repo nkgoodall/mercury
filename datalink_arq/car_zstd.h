@@ -52,6 +52,11 @@ size_t car_zstd_compress_block(void *stream, const uint8_t *in, size_t len,
 size_t car_zstd_decompress_block(void *stream, const uint8_t *in, size_t len,
                                  uint8_t *out, size_t app_max);
 
+/* A stored block's bytes, in order, through the receiving model, for a
+ * backend whose model carries across blocks (car_ppmd.c; a no-op for zstd's
+ * independent frames). */
+void car_zstd_absorb(void *stream, const uint8_t *in, size_t len);
+
 /* An upper bound on the compressed size of @len bytes.  Without the
  * backend: @len (nothing compresses). */
 size_t car_zstd_bound(size_t len);

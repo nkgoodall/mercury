@@ -809,38 +809,38 @@ static void open_block(car_t *c, int max_k)
          * carry; the session stream keeps its context across blocks, so the
          * ratio stays near streaming. */
         if (avail > (size_t)max_k * P) avail = (size_t)max_k * P;
-        /* Does compression pay?  Decided on a scratch stream: a stored block
-         * must leave the session's stream untouched, or the peer's
-         * decompressor walks off the blocks it was fed.  The stored check
-         * costs a second encode of every block; encode is 0.3 % of a core
-         * (EFFICIENCY-FINDINGS), the airtime it saves is half a session. */
+        /* The model carries across blocks, so it cannot be tried on a
+         * scratch and thrown away: the block's bytes go through the
+         * session's model, and a block that then does not pay is stored
+         * whole -- the window is the stored room, so the stored block takes
+         * every byte the model consumed -- with the receiver feeding the
+         * stored bytes through its own model (car_zstd_absorb), so the two
+         * stay equal. */
+        {
+            size_t room0 = (size_t)max_k * P - BLOCK_CHECK - 1;
+            if (avail > room0) avail = room0;
+        }
         comp = malloc(CAR_MAX_K * CAR_PIECE);
         size_t clen = 0;
+        bool fed = false;            /* the sender's model has consumed this window */
         if (comp) {
-            void *try = car_zstd_stream_open(true);
-            if (try) {
-                clen = car_zstd_compress_block(try, app, avail, comp, CAR_MAX_K * CAR_PIECE);
-                car_zstd_stream_free(try, true);
-                /* the tagged block has to fit the rung that will carry it */
-                if (clen && clen + 1 + BLOCK_CHECK > (size_t)max_k * P) clen = 0;
-            }
+            fed = true;
+            clen = car_zstd_compress_block(c->zstd_cs, app, avail, comp, CAR_MAX_K * CAR_PIECE);
+            /* it has to be smaller than stored, and fit the rung */
+            if (clen && (clen >= avail || clen + 1 + BLOCK_CHECK > (size_t)max_k * P)) clen = 0;
         }
         if (clen) {
-            /* the real one goes through the session stream; each block ends
-             * its frame, so a block decodes on its own */
-            clen = car_zstd_compress_block(c->zstd_cs, app, avail, comp, CAR_MAX_K * CAR_PIECE);
-            if (clen && clen + 1 + BLOCK_CHECK <= (size_t)max_k * P) {
-                memmove(comp + 1, comp, clen);   /* room for the tag */
-                comp[0] = 1;
-                pay = comp; plen = clen + 1;
-                app_len = avail;
-            }
+            memmove(comp + 1, comp, clen);   /* room for the tag */
+            comp[0] = 1;
+            pay = comp; plen = clen + 1;
+            app_len = avail;
         }
         if (!plen) {                 /* stored: the tag says so */
             size_t take = avail;
             size_t room = (size_t)max_k * P - BLOCK_CHECK - 1;
             if (take > room) take = room;
             if (!take) { free(comp); return; }
+            if (!fed) car_zstd_absorb(c->zstd_cs, app, take);   /* no scratch buffer: the model still has to see it */
             memcpy(buf + 1, app, take);
             buf[0] = 0;
             pay = buf; plen = take + 1;
@@ -1655,6 +1655,7 @@ static void deliver_in_order(car_t *c)
             for (int off = r->delivered + skip; off < upto; off++, n++)
                 buf[n] = r->piece[off / P][off % P];
             if (c->io.deliver) c->io.deliver(c->io.ctx, buf, (size_t)n);
+            if (tag == 0) car_zstd_absorb(c->zstd_ds, buf, (size_t)n);   /* the model sees what was stored */
             c->rx_run += (size_t)n;
             r->delivered = upto;
             c->deliver_seq++;

@@ -90,3 +90,8 @@ size_t car_zstd_decompress_block(void *stream, const uint8_t *in, size_t len,
     return (size_t)-1;
 #endif
 }
+
+void car_zstd_absorb(void *stream, const uint8_t *in, size_t len)
+{
+    (void)stream; (void)in; (void)len;     /* independent frames: nothing to feed */
+}
